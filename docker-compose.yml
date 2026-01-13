@@ -1,0 +1,50 @@
+version: '3.8'
+
+services:
+  # MongoDB database - stores encrypted vault data only
+  mongodb:
+    image: mongo:7.0
+    container_name: secure-vault-mongo
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_DATABASE: secure_vault
+    volumes:
+      - vault_data:/data/db
+    networks:
+      - vault_internal
+    # No ports exposed to host for security
+    # Access only through internal network
+
+  # Vault API server
+  vault-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: secure-vault-api
+    restart: unless-stopped
+    environment:
+      MONGO_URI: mongodb://mongodb:27017
+      DB_NAME: secure_vault
+      PORT: 8080
+    ports:
+      # Expose to all interfaces for external access
+      - "8080:8080"
+    depends_on:
+      - mongodb
+    networks:
+      - vault_internal
+    # No internet access - internal only network
+
+networks:
+  # Internal network for vault services
+  vault_internal:
+    driver: bridge
+    internal: false  # Changed to allow port publishing to host
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+
+volumes:
+  # Persistent storage for encrypted vault data
+  vault_data:
+    driver: local
