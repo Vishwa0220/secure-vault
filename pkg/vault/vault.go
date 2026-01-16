@@ -9,6 +9,7 @@ import (
 
 	"secure-vault/pkg/crypto"
 	"secure-vault/pkg/models"
+	"secure-vault/pkg/shamir"
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -18,6 +19,8 @@ import (
 const (
 	VaultMetadataID         = "vault_metadata"
 	DefaultGracePeriodHours = 24
+	DefaultShareCount       = 9
+	DefaultThreshold        = 5
 )
 
 var (
@@ -26,6 +29,7 @@ var (
 	ErrVaultAlreadyInit    = errors.New("vault already initialized")
 	ErrSecretNotFound      = errors.New("secret not found")
 	ErrInvalidPassphrase   = errors.New("invalid passphrase")
+	ErrInvalidShares       = errors.New("invalid or insufficient shares")
 )
 
 // VaultService manages the secret vault with strict key hierarchy
@@ -35,6 +39,7 @@ var (
 // SecretKeys: derived per-secret using crypto_kdf_derive_from_key
 type VaultService struct {
 	crypto     *crypto.CryptoService
+	shamir     *shamir.ShamirService
 	db         *mongo.Database
 	vaultKey   []byte // In-memory only, cleared on lock
 	isUnlocked bool
@@ -57,6 +62,7 @@ func NewVaultService(mongoURI, dbName string) (*VaultService, error) {
 
 	return &VaultService{
 		crypto:     crypto.NewCryptoService(),
+		shamir:     shamir.NewShamirService(),
 		db:         client.Database(dbName),
 		vaultKey:   nil,
 		isUnlocked: false,
@@ -123,6 +129,158 @@ func (v *VaultService) Initialize(ctx context.Context, passphrase string) error 
 	v.isUnlocked = true
 
 	v.logAudit(ctx, "init", "", 0, true, "", nil)
+	return nil
+}
+
+// InitializeEnterprise creates a new vault with Shamir secret sharing
+// Returns the Shamir shares that must be distributed to key holders
+// Uses 5-of-9 threshold by default (configurable)
+func (v *VaultService) InitializeEnterprise(ctx context.Context, shares, threshold int) ([]shamir.Share, error) {
+	// Check if already initialized
+	metadata, err := v.getVaultMetadata(ctx)
+	if err == nil && metadata.Initialized {
+		return nil, ErrVaultAlreadyInit
+	}
+
+	// Use defaults if not specified
+	if shares <= 0 {
+		shares = DefaultShareCount
+	}
+	if threshold <= 0 {
+		threshold = DefaultThreshold
+	}
+
+	// Generate a cryptographically secure master key
+	masterKey, err := v.shamir.GenerateMasterKey()
+	if err != nil {
+		v.logAudit(ctx, "init_enterprise", "", 0, false, err.Error(), nil)
+		return nil, fmt.Errorf("failed to generate master key: %w", err)
+	}
+
+	// Split master key into Shamir shares
+	shamirShares, err := v.shamir.SplitKey(masterKey, shares, threshold)
+	if err != nil {
+		clearBytes(masterKey)
+		v.logAudit(ctx, "init_enterprise", "", 0, false, err.Error(), nil)
+		return nil, fmt.Errorf("failed to split master key: %w", err)
+	}
+
+	// Generate salt for key derivation
+	salt, err := v.crypto.GenerateSalt()
+	if err != nil {
+		clearBytes(masterKey)
+		return nil, fmt.Errorf("failed to generate salt: %w", err)
+	}
+
+	// Generate random VaultKey
+	vaultKey, err := v.crypto.GenerateVaultKey()
+	if err != nil {
+		clearBytes(masterKey)
+		v.logAudit(ctx, "init_enterprise", "", 0, false, err.Error(), nil)
+		return nil, fmt.Errorf("failed to generate vault key: %w", err)
+	}
+
+	// Encrypt VaultKey with MasterKey (the shared secret)
+	encryptedVaultKey, nonce, err := v.crypto.EncryptVaultKey(vaultKey, masterKey)
+	if err != nil {
+		clearBytes(masterKey)
+		clearBytes(vaultKey)
+		v.logAudit(ctx, "init_enterprise", "", 0, false, err.Error(), nil)
+		return nil, fmt.Errorf("failed to encrypt vault key: %w", err)
+	}
+
+	// Clear master key - it's now split into shares
+	clearBytes(masterKey)
+
+	// Store encrypted vault key and metadata in MongoDB
+	metadata = &models.VaultMetadata{
+		ID:                VaultMetadataID,
+		EncryptedVaultKey: v.crypto.EncodeBase64(encryptedVaultKey),
+		VaultKeyNonce:     v.crypto.EncodeBase64(nonce),
+		Salt:              v.crypto.EncodeBase64(salt),
+		Initialized:       true,
+		EnterpriseMode:    true,
+		ShareCount:        shares,
+		Threshold:         threshold,
+		CreatedAt:         time.Now(),
+	}
+
+	collection := v.db.Collection("vault_metadata")
+	_, err = collection.InsertOne(ctx, metadata)
+	if err != nil {
+		clearBytes(vaultKey)
+		v.logAudit(ctx, "init_enterprise", "", 0, false, err.Error(), nil)
+		return nil, fmt.Errorf("failed to store vault metadata: %w", err)
+	}
+
+	// Store decrypted VaultKey in memory and mark as unlocked
+	v.vaultKey = vaultKey
+	v.isUnlocked = true
+
+	v.logAudit(ctx, "init_enterprise", "", 0, true, fmt.Sprintf("shares=%d,threshold=%d", shares, threshold), nil)
+	return shamirShares, nil
+}
+
+// UnlockWithShares reconstructs the master key from Shamir shares and unlocks the vault
+func (v *VaultService) UnlockWithShares(ctx context.Context, shares []shamir.Share) error {
+	// Get vault metadata
+	metadata, err := v.getVaultMetadata(ctx)
+	if err != nil {
+		return ErrVaultNotInitialized
+	}
+
+	if !metadata.Initialized {
+		return ErrVaultNotInitialized
+	}
+
+	// Log received shares for debugging
+	fmt.Printf("UnlockWithShares: received %d shares\n", len(shares))
+	for i, s := range shares {
+		fmt.Printf("  Share %d: index=%d, value_len=%d\n", i, s.Index, len(s.Value))
+	}
+
+	// Reconstruct master key from shares
+	masterKey, err := v.shamir.CombineShares(shares)
+	if err != nil {
+		fmt.Printf("UnlockWithShares: failed to combine shares: %v\n", err)
+		v.logAudit(ctx, "unlock_enterprise", "", 0, false, "failed to combine shares: "+err.Error(), nil)
+		return ErrInvalidShares
+	}
+	defer clearBytes(masterKey)
+
+	fmt.Printf("UnlockWithShares: successfully combined shares, master key length: %d\n", len(masterKey))
+
+	// Decode stored encrypted vault key
+	encryptedVaultKey, err := v.crypto.DecodeBase64(metadata.EncryptedVaultKey)
+	if err != nil {
+		return fmt.Errorf("failed to decode encrypted vault key: %w", err)
+	}
+
+	nonce, err := v.crypto.DecodeBase64(metadata.VaultKeyNonce)
+	if err != nil {
+		return fmt.Errorf("failed to decode nonce: %w", err)
+	}
+
+	// Decrypt VaultKey using reconstructed master key
+	vaultKey, err := v.crypto.DecryptVaultKey(encryptedVaultKey, nonce, masterKey)
+	if err != nil {
+		v.logAudit(ctx, "unlock_enterprise", "", 0, false, "invalid shares", nil)
+		return ErrInvalidShares
+	}
+
+	// Store VaultKey in memory
+	v.vaultKey = vaultKey
+	v.isUnlocked = true
+
+	// Update last unlocked timestamp
+	collection := v.db.Collection("vault_metadata")
+	_, err = collection.UpdateOne(
+		ctx,
+		bson.M{"_id": VaultMetadataID},
+		bson.M{"$set": bson.M{"last_unlocked_at": time.Now()}},
+	)
+
+	v.logAudit(ctx, "unlock_enterprise", "", 0, true, "", nil)
 	return nil
 }
 
@@ -531,9 +689,9 @@ func (v *VaultService) VerifyAuditLog(ctx context.Context) (bool, []string, erro
 	previousHash := []byte{}
 
 	for i, entry := range entries {
-		// Compute expected hash - truncate timestamp to milliseconds for MongoDB compatibility
+		// Compute expected hash - use the exact timestamp as stored
 		entryData, err := json.Marshal(map[string]interface{}{
-			"timestamp": entry.Timestamp.Truncate(time.Millisecond),
+			"timestamp": entry.Timestamp,
 			"action":    entry.Action,
 			"secret_id": entry.SecretID,
 			"version":   entry.Version,
@@ -561,7 +719,7 @@ func (v *VaultService) VerifyAuditLog(ctx context.Context) (bool, []string, erro
 
 		// Verify hash matches
 		if !bytesEqual(expectedHash, storedHash) {
-			errors = append(errors, fmt.Sprintf("Entry %d: hash mismatch (tampering detected)", i))
+			errors = append(errors, fmt.Sprintf("Entry %d (%s): hash mismatch (tampering detected)", i, entry.Action))
 		}
 
 		// Verify previous hash chain
@@ -574,7 +732,8 @@ func (v *VaultService) VerifyAuditLog(ctx context.Context) (bool, []string, erro
 			}
 		}
 
-		previousHash = expectedHash
+		// Use stored hash for chain (not recomputed) to continue verification even if single entry fails
+		previousHash = storedHash
 	}
 
 	v.logAudit(ctx, "verify-audit", "", 0, len(errors) == 0, "", map[string]interface{}{
@@ -654,13 +813,6 @@ func (v *VaultService) logAudit(ctx context.Context, action, secretID string, ve
 
 	// Insert (ignore errors in audit logging to not break operations)
 	collection.InsertOne(ctx, entry)
-}
-
-// clearBytes securely clears sensitive data from memory
-func clearBytes(b []byte) {
-	for i := range b {
-		b[i] = 0
-	}
 }
 
 func bytesEqual(a, b []byte) bool {

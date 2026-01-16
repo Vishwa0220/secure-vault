@@ -4,231 +4,325 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Secure Vault - Web Interface</title>
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
     <div class="container">
         <!-- Header -->
         <header>
             <h1>🔐 Secure Vault</h1>
-            <p class="subtitle">Offline Secret Management System</p>
+            <p class="subtitle">Offline Enterprise Secret Management</p>
             <div class="status-bar" id="statusBar">
                 <div class="status-item">
-                    <span class="label">Initialized:</span>
-                    <span class="value" id="initStatus">-</span>
+                    <span class="label">Status:</span>
+                    <span class="value" id="vaultStatusText">Loading...</span>
                 </div>
-                <div class="status-item">
-                    <span class="label">Unlocked:</span>
-                    <span class="value" id="unlockStatus">-</span>
-                </div>
-                <button id="refreshStatusBtn" class="btn-small">Refresh Status</button>
+                <button id="refreshStatusBtn" class="btn-small">Refresh</button>
             </div>
         </header>
 
-        <!-- Main Content -->
-        <main>
-            <!-- Tabs -->
-            <div class="tabs">
-                <button class="tab-btn active" data-tab="init">Initialize</button>
-                <button class="tab-btn" data-tab="unlock">Unlock/Lock</button>
-                <button class="tab-btn" data-tab="secrets">Secrets</button>
-                <button class="tab-btn" data-tab="rotate">Rotate</button>
-                <button class="tab-btn" data-tab="backup">Backup</button>
-                <button class="tab-btn" data-tab="audit">Audit</button>
-            </div>
-
-            <!-- Tab Contents -->
-            <div class="tab-content active" id="tab-init">
-                <h2>Initialize Vault</h2>
-                <p>Create a new vault with a passphrase. The vault must be initialized before any operations.</p>
-
-                <div class="form-group">
-                    <label for="initPassphrase">Passphrase:</label>
-                    <input type="password" id="initPassphrase" placeholder="Enter strong passphrase">
-                </div>
-
-                <div class="form-group">
-                    <label for="initPassphraseConfirm">Confirm Passphrase:</label>
-                    <input type="password" id="initPassphraseConfirm" placeholder="Confirm passphrase">
-                </div>
-
-                <button id="initBtn" class="btn-primary">Initialize Vault</button>
-
-                <div class="info-box">
-                    <strong>Note:</strong> The passphrase is used to derive the Root Key via Argon2id.
-                    Keep it secure - it cannot be recovered if lost!
-                </div>
-            </div>
-
-            <div class="tab-content" id="tab-unlock">
-                <h2>Unlock / Lock Vault</h2>
-
-                <div class="unlock-section">
-                    <h3>Unlock Vault</h3>
-                    <p>Unlock the vault to perform operations. The VaultKey will be loaded into memory.</p>
-
-                    <div class="form-group">
-                        <label for="unlockPassphrase">Passphrase:</label>
-                        <input type="password" id="unlockPassphrase" placeholder="Enter passphrase">
+        <!-- Login/Init Screen (shown when locked) -->
+        <div id="authScreen" class="auth-screen">
+            <!-- Not Initialized View -->
+            <div id="initView" class="auth-view" style="display: none;">
+                <div class="auth-card">
+                    <div class="auth-icon">🆕</div>
+                    <h2>Initialize New Vault</h2>
+                    <p>Create a new secure vault with enterprise-grade Shamir secret sharing.</p>
+                    
+                    <div class="mode-toggle">
+                        <label class="toggle-label">
+                            <input type="checkbox" id="enterpriseModeToggle" checked>
+                            <span class="toggle-text">Enterprise Mode (Shamir 5-of-9)</span>
+                        </label>
                     </div>
 
-                    <button id="unlockBtn" class="btn-primary">Unlock</button>
-                </div>
-
-                <hr>
-
-                <div class="lock-section">
-                    <h3>Lock Vault</h3>
-                    <p>Lock the vault to clear the VaultKey from memory. No operations can be performed while locked.</p>
-
-                    <button id="lockBtn" class="btn-secondary">Lock Vault</button>
-                </div>
-            </div>
-
-            <div class="tab-content" id="tab-secrets">
-                <h2>Manage Secrets</h2>
-
-                <div class="secrets-section">
-                    <h3>Store Secret</h3>
-
-                    <div class="form-group">
-                        <label for="putSecretId">Secret ID:</label>
-                        <input type="text" id="putSecretId" placeholder="e.g., database_password">
-                    </div>
-
-                    <div class="form-group">
-                        <label for="putSecretValue">Secret Value:</label>
-                        <textarea id="putSecretValue" placeholder="Enter secret value" rows="3"></textarea>
-                    </div>
-
-                    <div class="form-group">
-                        <label for="putSecretMetadata">Metadata (JSON, optional):</label>
-                        <textarea id="putSecretMetadata" placeholder='{"env":"production","owner":"team"}' rows="2"></textarea>
-                    </div>
-
-                    <button id="putSecretBtn" class="btn-primary">Store Secret</button>
-                </div>
-
-                <hr>
-
-                <div class="secrets-section">
-                    <h3>Retrieve Secret</h3>
-
-                    <div class="form-group">
-                        <label for="getSecretId">Secret ID:</label>
-                        <input type="text" id="getSecretId" placeholder="e.g., database_password">
-                    </div>
-
-                    <div class="form-group">
-                        <label for="getSecretVersion">Version (0 = current):</label>
-                        <input type="number" id="getSecretVersion" value="0" min="0">
-                    </div>
-
-                    <button id="getSecretBtn" class="btn-primary">Get Secret</button>
-
-                    <div id="secretResult" class="result-box" style="display: none;">
-                        <h4>Secret Retrieved:</h4>
-                        <div class="result-item">
-                            <strong>Secret ID:</strong> <span id="resultSecretId"></span>
+                    <!-- Enterprise Mode Settings -->
+                    <div id="enterpriseSettings" class="enterprise-settings">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="sharesCount">Total Shares:</label>
+                                <input type="number" id="sharesCount" value="9" min="3" max="20">
+                            </div>
+                            <div class="form-group">
+                                <label for="thresholdCount">Required to Unlock:</label>
+                                <input type="number" id="thresholdCount" value="5" min="2" max="20">
+                            </div>
                         </div>
-                        <div class="result-item">
-                            <strong>Version:</strong> <span id="resultSecretVersion"></span>
+                        <p class="info-text">🔑 Your vault will be split into shares. Distribute them to trusted key holders.</p>
+                    </div>
+                    
+                    <!-- Standard Mode (Passphrase) -->
+                    <div id="standardSettings" class="standard-settings" style="display: none;">
+                        <div class="form-group">
+                            <label for="initPassphrase">Master Passphrase:</label>
+                            <input type="password" id="initPassphrase" placeholder="Enter strong passphrase (min 8 chars)">
                         </div>
-                        <div class="result-item">
-                            <strong>Value:</strong>
-                            <div class="secret-value-container">
-                                <code id="resultSecretValue" class="secret-value blurred"></code>
-                                <button id="toggleSecretBtn" class="btn-small">Show</button>
+                        
+                        <div class="form-group">
+                            <label for="initPassphraseConfirm">Confirm Passphrase:</label>
+                            <input type="password" id="initPassphraseConfirm" placeholder="Confirm passphrase">
+                        </div>
+                    </div>
+                    
+                    <button id="initBtn" class="btn-primary btn-large">🔐 Initialize Vault</button>
+                    
+                    <div class="security-info">
+                        <h4>🛡️ Security Details</h4>
+                        <ul>
+                            <li><strong>Secret Sharing:</strong> Shamir's M-of-N threshold scheme</li>
+                            <li><strong>Encryption:</strong> XChaCha20-Poly1305</li>
+                            <li><strong>Integrity:</strong> BLAKE2b hash chains</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Shares Display View (shown after enterprise init) -->
+            <div id="sharesView" class="auth-view" style="display: none;">
+                <div class="auth-card shares-card">
+                    <div class="auth-icon">🔑</div>
+                    <h2>⚠️ SAVE YOUR RECOVERY SHARES</h2>
+                    <p class="warning-text">These shares will NEVER be shown again. Distribute them to trusted key holders immediately!</p>
+                    
+                    <div class="shares-info">
+                        <span class="shares-badge">Threshold: <strong id="sharesThreshold">5</strong> of <strong id="sharesTotalDisplay">9</strong> required</span>
+                    </div>
+
+                    <div id="sharesList" class="shares-list">
+                        <!-- Shares will be inserted here -->
+                    </div>
+                    
+                    <div class="shares-actions">
+                        <button id="copyAllSharesBtn" class="btn-secondary">📋 Copy All Shares</button>
+                        <button id="downloadSharesBtn" class="btn-secondary">💾 Download as File</button>
+                    </div>
+
+                    <div class="confirm-saved">
+                        <label class="toggle-label">
+                            <input type="checkbox" id="confirmSavedShares">
+                            <span class="toggle-text">I have securely saved all shares and understand they cannot be recovered</span>
+                        </label>
+                    </div>
+                    
+                    <button id="continueAfterSharesBtn" class="btn-primary btn-large" disabled>Continue to Vault</button>
+                </div>
+            </div>
+
+            <!-- Already Initialized - Login View -->
+            <div id="loginView" class="auth-view" style="display: none;">
+                <div class="auth-card">
+                    <div class="auth-icon">🔒</div>
+                    <h2>Unlock Vault</h2>
+                    <div id="enterpriseLoginMode" style="display: none;">
+                        <p>Your vault uses <strong>Shamir secret sharing</strong>. Enter at least <span id="requiredShares">5</span> shares to unlock.</p>
+                        
+                        <div class="paste-shares-section">
+                            <label for="bulkSharesInput">Paste all shares here:</label>
+                            <textarea id="bulkSharesInput" class="bulk-shares-textarea" rows="6" placeholder="Paste your shares file content here...
+Example:
+SHARE-1: 01f09dcfa4aaaa62...
+SHARE-2: 028626cffeac020f...
+SHARE-3: 03f83d90da5cdab3..."></textarea>
+                            <button id="parseSharesBtn" class="btn-secondary">📋 Parse & Fill Shares</button>
+                        </div>
+                        
+                        <div class="shares-divider">
+                            <span>OR enter shares individually below</span>
+                        </div>
+                        
+                        <div id="sharesInputContainer" class="shares-input-container">
+                            <!-- Share inputs will be added dynamically -->
+                        </div>
+                        
+                        <button id="addShareInputBtn" class="btn-small">+ Add Share</button>
+                        <button id="unlockEnterpriseBtn" class="btn-primary btn-large">🔓 Unlock with Shares</button>
+                    </div>
+                    
+                    <div id="standardLoginMode">
+                        <p>Your vault is initialized and locked. Enter your passphrase to unlock.</p>
+                        
+                        <div class="form-group">
+                            <label for="unlockPassphrase">Master Passphrase:</label>
+                            <input type="password" id="unlockPassphrase" placeholder="Enter your passphrase">
+                        </div>
+                        
+                        <button id="unlockBtn" class="btn-primary btn-large">🔓 Unlock Vault</button>
+                    </div>
+                    
+                    <div class="vault-info">
+                        <p class="info-text">💡 The vault uses military-grade encryption. All secrets are encrypted at rest.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Main App (shown when unlocked) -->
+        <div id="mainApp" style="display: none;">
+            <!-- Unlock Status Bar -->
+            <div class="unlock-bar">
+                <span class="unlock-indicator">🔓 Vault Unlocked</span>
+                <button id="lockBtn" class="btn-danger">🔒 Lock Vault</button>
+            </div>
+
+            <!-- Main Content -->
+            <main>
+                <!-- Tabs -->
+                <div class="tabs">
+                    <button class="tab-btn active" data-tab="secrets">Secrets</button>
+                    <button class="tab-btn" data-tab="rotate">Rotate</button>
+                    <button class="tab-btn" data-tab="backup">Backup</button>
+                    <button class="tab-btn" data-tab="audit">Audit</button>
+                </div>
+
+                <!-- Tab Contents -->
+                <div class="tab-content active" id="tab-secrets">
+                    <h2>Manage Secrets</h2>
+
+                    <div class="two-column">
+                        <div class="secrets-section card">
+                            <h3>📥 Store Secret</h3>
+
+                            <div class="form-group">
+                                <label for="putSecretId">Secret ID:</label>
+                                <input type="text" id="putSecretId" placeholder="e.g., database_password">
+                            </div>
+
+                            <div class="form-group">
+                                <label for="putSecretValue">Secret Value:</label>
+                                <textarea id="putSecretValue" placeholder="Enter secret value" rows="3"></textarea>
+                            </div>
+
+                            <div class="form-group">
+                                <label for="putSecretMetadata">Metadata (JSON, optional):</label>
+                                <textarea id="putSecretMetadata" placeholder='{"env":"production","owner":"team"}' rows="2"></textarea>
+                            </div>
+
+                            <button id="putSecretBtn" class="btn-primary">Store Secret</button>
+                        </div>
+
+                        <div class="secrets-section card">
+                            <h3>📤 Retrieve Secret</h3>
+
+                            <div class="form-group">
+                                <label for="getSecretId">Secret ID:</label>
+                                <input type="text" id="getSecretId" placeholder="e.g., database_password">
+                            </div>
+
+                            <div class="form-group">
+                                <label for="getSecretVersion">Version (0 = current):</label>
+                                <input type="number" id="getSecretVersion" value="0" min="0">
+                            </div>
+
+                            <button id="getSecretBtn" class="btn-primary">Get Secret</button>
+
+                            <div id="secretResult" class="result-box" style="display: none;">
+                                <h4>Secret Retrieved:</h4>
+                                <div class="result-item">
+                                    <strong>Secret ID:</strong> <span id="resultSecretId"></span>
+                                </div>
+                                <div class="result-item">
+                                    <strong>Version:</strong> <span id="resultSecretVersion"></span>
+                                </div>
+                                <div class="result-item">
+                                    <strong>Value:</strong>
+                                    <div class="secret-value-container">
+                                        <code id="resultSecretValue" class="secret-value blurred"></code>
+                                        <button id="toggleSecretBtn" class="btn-small">Show</button>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </div>
                 </div>
-            </div>
 
-            <div class="tab-content" id="tab-rotate">
-                <h2>Rotate Secret</h2>
-                <p>Create a new version of a secret with a configurable grace period.</p>
+                <div class="tab-content" id="tab-rotate">
+                    <h2>🔄 Rotate Secret</h2>
+                    <p>Create a new version of a secret with a configurable grace period.</p>
 
-                <div class="form-group">
-                    <label for="rotateSecretId">Secret ID:</label>
-                    <input type="text" id="rotateSecretId" placeholder="e.g., api_key">
-                </div>
-
-                <div class="form-group">
-                    <label for="rotateNewValue">New Value:</label>
-                    <textarea id="rotateNewValue" placeholder="Enter new secret value" rows="3"></textarea>
-                </div>
-
-                <div class="form-group">
-                    <label for="rotateGracePeriod">Grace Period (hours):</label>
-                    <input type="number" id="rotateGracePeriod" value="24" min="0">
-                </div>
-
-                <button id="rotateBtn" class="btn-primary">Rotate Secret</button>
-
-                <div class="info-box">
-                    <strong>Grace Period:</strong> During the grace period, both old and new versions are accessible,
-                    allowing applications to gradually migrate to the new secret.
-                </div>
-            </div>
-
-            <div class="tab-content" id="tab-backup">
-                <h2>Backup & Export</h2>
-
-                <div class="backup-section">
-                    <h3>Create Backup</h3>
-                    <p>Export all vault data (encrypted). Backups are useless without the passphrase.</p>
-
-                    <button id="backupBtn" class="btn-primary">Create Backup</button>
-                    <button id="downloadBackupBtn" class="btn-secondary" style="display: none;">Download Backup JSON</button>
-
-                    <div id="backupResult" class="result-box" style="display: none;">
-                        <h4>Backup Created:</h4>
-                        <div class="result-item">
-                            <strong>Timestamp:</strong> <span id="backupTimestamp"></span>
+                    <div class="card">
+                        <div class="form-group">
+                            <label for="rotateSecretId">Secret ID:</label>
+                            <input type="text" id="rotateSecretId" placeholder="e.g., api_key">
                         </div>
-                        <div class="result-item">
-                            <strong>Secrets:</strong> <span id="backupSecretCount"></span>
+
+                        <div class="form-group">
+                            <label for="rotateNewValue">New Value:</label>
+                            <textarea id="rotateNewValue" placeholder="Enter new secret value" rows="3"></textarea>
                         </div>
-                        <div class="result-item">
-                            <strong>Audit Entries:</strong> <span id="backupAuditCount"></span>
+
+                        <div class="form-group">
+                            <label for="rotateGracePeriod">Grace Period (hours):</label>
+                            <input type="number" id="rotateGracePeriod" value="24" min="0">
                         </div>
-                        <pre id="backupData" style="max-height: 200px; overflow-y: auto; background: #f5f5f5; padding: 10px; border-radius: 4px;"></pre>
-                    </div>
-                </div>
-            </div>
 
-            <div class="tab-content" id="tab-audit">
-                <h2>Audit Log</h2>
+                        <button id="rotateBtn" class="btn-primary">Rotate Secret</button>
 
-                <div class="audit-section">
-                    <h3>Verify Audit Log Integrity</h3>
-                    <p>Verify the hash chain to detect any tampering with the audit log.</p>
-
-                    <button id="verifyAuditBtn" class="btn-primary">Verify Audit Log</button>
-
-                    <div id="auditResult" class="result-box" style="display: none;">
-                        <h4>Audit Verification Result:</h4>
-                        <div id="auditStatus" class="audit-status"></div>
-                        <div id="auditErrors" style="display: none;">
-                            <h4>Errors Detected:</h4>
-                            <ul id="auditErrorList"></ul>
+                        <div class="info-box">
+                            <strong>Grace Period:</strong> During the grace period, both old and new versions are accessible,
+                            allowing applications to gradually migrate to the new secret.
                         </div>
                     </div>
                 </div>
-            </div>
-        </main>
+
+                <div class="tab-content" id="tab-backup">
+                    <h2>💾 Backup & Export</h2>
+
+                    <div class="card">
+                        <h3>Create Encrypted Backup</h3>
+                        <p>Export all vault data (encrypted). Backups are useless without the passphrase.</p>
+
+                        <button id="backupBtn" class="btn-primary">Create Backup</button>
+                        <button id="downloadBackupBtn" class="btn-secondary" style="display: none;">Download Backup JSON</button>
+
+                        <div id="backupResult" class="result-box" style="display: none;">
+                            <h4>Backup Created:</h4>
+                            <div class="result-item">
+                                <strong>Timestamp:</strong> <span id="backupTimestamp"></span>
+                            </div>
+                            <div class="result-item">
+                                <strong>Secrets:</strong> <span id="backupSecretCount"></span>
+                            </div>
+                            <div class="result-item">
+                                <strong>Audit Entries:</strong> <span id="backupAuditCount"></span>
+                            </div>
+                            <pre id="backupData" class="backup-preview"></pre>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="tab-content" id="tab-audit">
+                    <h2>📋 Audit Log</h2>
+
+                    <div class="card">
+                        <h3>Verify Audit Log Integrity</h3>
+                        <p>Verify the BLAKE2b hash chain to detect any tampering with the audit log.</p>
+
+                        <button id="verifyAuditBtn" class="btn-primary">Verify Audit Log</button>
+
+                        <div id="auditResult" class="result-box" style="display: none;">
+                            <h4>Audit Verification Result:</h4>
+                            <div id="auditStatus" class="audit-status"></div>
+                            <div id="auditErrors" style="display: none;">
+                                <h4>Errors Detected:</h4>
+                                <ul id="auditErrorList"></ul>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </main>
+        </div>
 
         <!-- Console/Output -->
         <div class="console">
             <div class="console-header">
-                <h3>Console Output</h3>
+                <h3>📟 Console Output</h3>
                 <button id="clearConsoleBtn" class="btn-small">Clear</button>
             </div>
             <div class="console-content" id="consoleOutput"></div>
         </div>
     </div>
 
-    <script src="app.js"></script>
+    <script src="app.js?v=5"></script>
 </body>
 </html>
